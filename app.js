@@ -6,7 +6,7 @@ const shuffle = a => { a = [...a]; for (let i = a.length - 1; i > 0; i--) { cons
 
 // ---------- Speicher ----------
 const KEY = 'labas-litauisch';
-const fresh = () => ({ xp: {}, cards: {}, own: [], done: {}, stories: {}, goal: 60, right: 0, wrong: 0, fact: 0, gram: {}, texts: {}, today: {}, geo: {}, drill: {}, sound: true, topics: {}, phr: {}, lang: 'de' });
+const fresh = () => ({ xp: {}, cards: {}, own: [], done: {}, stories: {}, goal: 60, right: 0, wrong: 0, fact: 0, gram: {}, texts: {}, today: {}, geo: {}, drill: {}, sound: true, topics: {}, phr: {}, lang: 'de', tok: -1, tokd: {}, seen: 0, got: {}, cnt: {}, look: {}, time: {}, hrs: {}, sesBest: 0, sesDay: '', sesCur: 0, sesAt: 0 });
 const valid = d => { const f = fresh(); return d && typeof d === 'object' && !Array.isArray(d) && Object.keys(f).every(k => !(k in d) || (typeof d[k] === typeof f[k] && d[k] !== null && Array.isArray(d[k]) === Array.isArray(f[k]))); };
 let S = fresh();
 try { const d = JSON.parse(localStorage.getItem(KEY)); if (valid(d)) S = { ...S, ...d }; } catch {}
@@ -15,6 +15,30 @@ const day = (off = 0) => { const d = new Date(); d.setDate(d.getDate() + off); r
 const addXp = n => { S.xp[day()] = (S.xp[day()] || 0) + n; save(); };
 const streak = () => { let n = 0, i = S.xp[day()] ? 0 : -1; while (S.xp[day(i)]) { n++; i--; } return n; };
 
+// ---------- Tokens und Stationen ----------
+const r1 = n => Math.round(n * 10) / 10, num = n => Math.floor(n).toLocaleString('de-DE'), mal = n => '×' + String(n).replace('.', ',');
+const serie = () => streak() + (S.xp[day()] ? 0 : 1), bonus = () => BONUS.filter(b => serie() >= b[0]).pop()[1];
+const give = n => { const d = day(); S.tok = r1(S.tok + n); S.tokd[d] = r1((S.tokd[d] || 0) + n); save(); };
+const count = (k, d = day()) => { const c = S.cnt[d] ||= {}; c[k] = (c[k] || 0) + 1; };
+let toastT = 0; const toast = t => { const e = $('#toast'); e.textContent = t; e.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => e.classList.remove('on'), 2600); };
+// Jeder Inhalt zählt einmal am Tag; beim ersten Mal voll, bei späteren Wiederholungen zu einem Drittel
+const gain = (id, base, first) => { const d = day(); if (S.got.d !== d) S.got = { d, k: {} }; if (S.got.k[id]) return false; S.got.k[id] = 1; if (!S.xp[d]) addXp(2);
+  const n = Math.round(base * bonus() / (first ? 1 : 3)); give(n); toast(`+${n} Tokens${bonus() > 1 ? `, Serienbonus ${mal(bonus())}` : ''}`); return true; };
+const stage = () => STAGES.filter(s => S.tok >= s[3]).length - 1;
+const open_ = (k, v) => !v || LOOKS.findIndex(l => l[0] === k && l[1] === v) < stage() && LOOKS.some(l => l[0] === k && l[1] === v);
+const look = k => open_(k, S.look[k]) ? S.look[k] || '' : '';
+const dress = () => { const h = document.documentElement; h.dataset.farbe = look('farbe'); h.dataset.stein = look('stein'); $('meta[name=theme-color]').content = getComputedStyle(h).getPropertyValue('--sea').trim(); };
+
+// ---------- Nutzungszeit ----------
+// Gezählt wird nur, wenn die App sichtbar ist und in den letzten drei Minuten etwas passiert ist oder Ton läuft. Fünf Minuten Pause beenden eine Sitzung.
+let tLast = Date.now(), tTouch = Date.now();
+const tick = () => { const now = Date.now(), s = Math.min((now - tLast) / 1000, 20); tLast = now; if (s <= 0 || (now - tTouch > 18e4 && player.paused)) return;
+  const d = day(), h = new Date().getHours(); S.time[d] = r1((S.time[d] || 0) + s); S.hrs[h] = r1((S.hrs[h] || 0) + s);
+  if (Math.abs(now - S.sesAt) > 3e5) S.sesCur = 0; S.sesCur = r1(S.sesCur + s); S.sesAt = now; if (S.sesCur > S.sesBest) { S.sesBest = S.sesCur; S.sesDay = d; } save(); };
+setInterval(() => { if (!document.hidden) tick(); }, 10000);
+document.addEventListener('visibilitychange', () => { if (document.hidden) tick(); else tLast = tTouch = Date.now(); });
+['pointerdown', 'keydown', 'scroll'].forEach(e => addEventListener(e, () => { tTouch = Date.now(); }, { passive: true, capture: true }));
+
 // ---------- Wörter und Wiederholung ----------
 const GAP = [0, 1, 3, 7, 14, 30, 60]; // Tage bis zur nächsten Wiederholung je Stufe
 const lessonWords = l => l.words.map(([lt, de]) => ({ id: lt, lt, de }));
@@ -22,6 +46,15 @@ const have = new Set(LESSONS.flatMap(l => l.words.map(w => w[0])));
 // Wortpakete: was schon in einer Lektion oder einem früheren Paket steht, kommt nicht doppelt vor
 PACKS.forEach(p => { p.words = p.words.filter(([lt]) => !have.has(lt) && have.add(lt)).map(([lt, de, f]) => ({ id: lt, lt, de, f })); });
 const base = [...LESSONS.flatMap(lessonWords), ...PACKS.flatMap(p => p.words)];
+const WL = new Map([...LESSONS.flatMap(l => l.words.map(w => [w[0], LVN[l.level]])), ...PACKS.flatMap(p => p.words.map(w => [w.id, LVN[p.level]]))]);
+// Einmalig: Was vor der Einführung der Tokens geschafft wurde, zählt nachträglich (ohne Serienbonus)
+let retro = false;
+const settle = () => { if (S.tok >= 0) return; let t = 0; const logs = [S.topics, S.geo, S.today, S.stories];
+  LESSONS.forEach(l => { if (S.done[l.id]) t += TOK.lesson[LVN[l.level]]; }); GRAMMAR.forEach(g => { if (S.gram[g.id]) t += TOK.gram[LVN[g.level]]; });
+  Object.keys(S.cards).forEach(id => { t += TOK.word[WL.get(id) || 0] + 3; }); PHRASES.forEach(p => { if (S.phr[p.id]) t += TOK.phr; }); TALKS.forEach(p => { if (S.phr[p.id]) t += TOK.talk; });
+  TEXTS.forEach(x => { if (S.texts[x.id]) { t += TOK[x.kind][LVN[x.level]]; if (x.kind === 'listen') count('h', S.texts[x.id]); } }); logs.forEach(o => Object.values(o).forEach(d => { t += TOK.art; count('a', d); }));
+  S.tok = t; retro = t > 0; save(); };
+settle();
 const GS = 'Gertrūda Surprise';
 const days = n => `${n} ${n === 1 ? 'Tag' : 'Tage'}`;
 const allWords = () => [...base, ...S.own];
@@ -29,6 +62,7 @@ const known = () => allWords().filter(w => S.cards[w.id]);
 const due = () => known().filter(w => S.cards[w.id].due <= day()).sort((a, b) => S.cards[a.id].b - S.cards[b.id].b);
 const grade = (id, ok, ses) => {
   ok ? S.right++ : S.wrong++;
+  if (!S.cards[id]) { count('w'); give(TOK.word[WL.get(id) || 0] * bonus()); }
   const c = S.cards[id] || { b: 0, due: day() };
   if (!ok) { c.b = Math.max(0, Math.min(c.b, 2) - 1); c.due = day(); ses.failed.add(id); }
   else if (!ses.failed.has(id) && !ses.graded.has(id) && c.due <= day()) { c.b = Math.min(c.b + 1, 6); c.due = day(GAP[c.b]); }
@@ -74,9 +108,9 @@ document.addEventListener('click', e => { const b = e.target.closest('[data-say]
 // Webmuster nach Art litauischer Schärpen (juostos), für jede Lektion ein eigenes
 const motif = (seed, x0, y0, px, col) => { let r = seed * 7919 + 13, o = ''; const on = []; for (let y = 0; y < 4; y++) for (let x = 0; x < 4; x++) { r = (r * 1103515245 + 12345) % 2147483648; on.push(x + y === 3 || (r >> 12) % 5 < 2); }
   for (let y = 0; y < 7; y++) for (let x = 0; x < 7; x++) if (on[Math.min(y, 6 - y) * 4 + Math.min(x, 6 - x)]) o += `<rect x="${x0 + x * px}" y="${y0 + y * px}" width="${px + .1}" height="${px + .1}" fill="${col}"/>`; return o; };
-const sash = (i, on = true) => `<svg class="sash" viewBox="0 0 56 56" aria-hidden="true"><rect width="56" height="56" fill="${on ? '#c2203a' : '#0d5563'}"/>${motif(i + 1, 7, 7, 6, '#f1dcae')}</svg>`;
-const band = i => { let o = ''; for (let k = 0; k < 14; k++) o += motif(i + 1 + (k % 2) * 40, 4 + k * 64, 4, 8, '#f1dcae'); return `<svg viewBox="0 0 640 64" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="640" height="64" fill="#c2203a"/>${o}</svg>`; };
-const scene = `<svg class="scene" viewBox="0 0 400 170" role="img" aria-label="Dünen der Kurischen Nehrung mit Kurenkahn"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#0d5563"/><stop offset="1" stop-color="#4f9a9c"/></linearGradient></defs>
+const sash = (i, on = true, k = look('muster')) => `<svg class="sash" viewBox="0 0 56 56" aria-hidden="true"><rect width="56" height="56" style="fill:${SASH[k][on ? 0 : 1]}"/>${motif(i + 1, 7, 7, 6, SASH[k][2])}</svg>`;
+const band = i => { const c = SASH[look('muster')]; let o = ''; for (let k = 0; k < 14; k++) o += motif(i + 1 + (k % 2) * 40, 4 + k * 64, 4, 8, c[2]); return `<svg viewBox="0 0 640 64" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="640" height="64" fill="${c[0]}"/>${o}</svg>`; };
+const scene = `<svg class="scene" viewBox="0 0 400 170" role="img" aria-label="Dünen der Kurischen Nehrung mit Kurenkahn"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop style="stop-color:var(--sea)"/><stop offset="1" stop-color="#4f9a9c"/></linearGradient></defs>
 <rect width="400" height="110" fill="url(#g)"/><circle cx="292" cy="68" r="30" fill="#f6e7bf"/><rect y="98" width="400" height="72" fill="#2a7a83"/><path d="M262 106h60M270 114h44M279 122h26" stroke="#f6e7bf" stroke-width="3" stroke-linecap="round"/>
 <path d="M96 108h66l-9 13h-48z" fill="#08303a"/><path d="M128 106V46" stroke="#08303a" stroke-width="3"/><path d="M131 52q31 22 27 50h-27z" fill="#c2203a"/><path d="M125 60q-20 20-24 42h24z" fill="#f1dcae"/><path d="M128 46l16-5v9z" fill="#c2203a"/>
 <path d="M0 142q70-34 150-12t250-34v74H0z" fill="#e2c283"/><path d="M150 130q100 26 250-34v74H210q-20-26-60-40z" fill="#f1dcae"/><path d="M0 160q90-20 200 0t200-8v18H0z" fill="#cfa862"/>
@@ -93,7 +127,7 @@ const TABS = [
   ['progress', 'Fortschritt', '<path d="M5 20v-7M12 20V4M19 20v-11"/>']];
 const LEVELS = [['A1', 'Einstieg'], ['A2', 'Aufbau'], ['B1', 'Fortgeschritten']];
 let tab = 'home', offline = false, update = false;
-const show = (t, keep) => { if (!keep) { hush(); slow = false; } tab = t; tabs.hidden = false; tabs.innerHTML = TABS.map(([k, n, i]) => `<button data-tab="${k}" ${k === t ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${i}</svg>${n}</button>`).join(''); PAGES[t](); fillPics(); if (!keep) scrollTo(0, 0); };
+const show = (t, keep) => { if (!keep) { hush(); slow = false; } tab = t; tabs.hidden = false; tabs.innerHTML = TABS.map(([k, n, i]) => `<button data-tab="${k}" ${k === t ? 'aria-current="page"' : ''}><svg viewBox="0 0 24 24" aria-hidden="true">${i}</svg>${n}</button>`).join(''); PAGES[t](); fillPics(); if (!keep) scrollTo(0, 0); cheer(); };
 tabs.onclick = e => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); };
 
 // Der Zurück-Schritt führt aus Übung oder Geschichte zur Übersicht
@@ -101,17 +135,54 @@ const enter = () => { tabs.hidden = true; if (!history.state?.in) history.pushSt
 const leave = () => { history.state?.in ? history.back() : show(tab); };
 addEventListener('popstate', () => show(tab));
 
+// ---------- Reise, Sammlung, Kalender ----------
+const trip = () => { const i = stage(), [n, , , a] = STAGES[i], nx = STAGES[i + 1], st = Math.floor((S.tok - a) / STAR), p = nx ? (S.tok - a) / (nx[3] - a) : (S.tok - a) % STAR / STAR, b = bonus();
+  return `<button class="trip" id="trip"><span><b>Station ${i + 1}: <span lang="lt">${n}</span></b><small>${num(S.tok)} Tokens</small></span><span class="bar"><i style="width:${p * 100}%"></i></span><small>${nx ? `Noch ${num(Math.ceil(nx[3] - S.tok))} bis ${nx[0]}, dort wartet: ${LOOKS[i][2]}` : `Reise geschafft! ${st ? `${some(st, 'Stern', 'Sterne')} gesammelt, nächster` : 'Erster Stern'} in ${num(Math.ceil(STAR - (S.tok - a) % STAR))} Tokens`}${b > 1 ? `. Serienbonus ${mal(b)}` : ''}</small></button>`; };
+const prev = (k, v) => k === 'farbe' ? `<span class="prev f" data-farbe="${v}"><i></i><i></i><i></i><i></i></span>` : k === 'bild' ? `<span class="prev">${SCENES[v] || scene}</span>` : k === 'muster' ? `<span class="prev m">${sash(3, true, v)}${sash(8, false, v)}</span>` : `<span class="prev s" data-stein="${v}">${[7, 8, 9, 10].map((n, i) => `<span class="d ${i ? 'a' + i : ''}">${n}</span>`).join('')}</span>`;
+const wear = (k, v) => { S.look[k] = v; save(); dress(); };
+// Neue Station feiern, sobald man auf einer Übersicht ist
+const cheer = () => { const st = stage(), u = $('#up'); if (st <= S.seen || u.open) return; const neu = LOOKS.slice(S.seen, st), [k, v, n] = neu.at(-1); S.seen = st; save();
+  u.innerHTML = `<h2>${retro ? 'Du startest nicht bei null' : 'Neue Station'}: <span lang="lt">${STAGES[st][0]}</span></h2>${prev(k, v)}<p>${retro ? `Alles, was du schon gelernt hast, zählt mit: ${num(S.tok)} Tokens. ` : ''}${neu.length > 1 ? `${neu.length} Designs sind freigeschaltet, zuletzt` : 'Freigeschaltet:'} <b>${n}</b> (${KINDS[k][0]}).</p><button class="big" id="up1">Gleich verwenden</button><button class="big ghost" id="up2">Später</button>`; retro = false;
+  $('#up1').onclick = () => { wear(k, v); u.close(); if (!tabs.hidden) show(tab, true); }; $('#up2').onclick = () => u.close(); u.showModal(); };
+const routeMap = () => { const st = stage(), P = STAGES.map(s => onMap(s[1], s[2]).map(n => Math.round(n))), line = a => a.map(p => p.join(' ')).join('L');
+  return `<svg class="map" viewBox="-14 -4 374 280" role="img" aria-label="Deine Reise durch Litauen, Station ${st + 1} von ${STAGES.length}"><path d="${LT_PATH}" fill="var(--sand)"/><path class="route o" d="M${line(P)}"/>${st ? `<path class="route" d="M${line(P.slice(0, st + 1))}"/>` : ''}${P.map(([x, y], i) => `<circle cx="${x}" cy="${y}" r="${i === st ? 7 : 4}" fill="${i <= st ? 'var(--red)' : 'var(--sand)'}" stroke="var(--sea)" stroke-width="1.5"/>`).join('')}${[st, st + 1].filter(i => STAGES[i]).map(i => { const [x, y] = P[i], e = x > 220; return `<text x="${x + (e ? -11 : 11)}" y="${y + (i === st ? 5 : P[st][1] < y ? 13 : -4)}" text-anchor="${e ? 'end' : 'start'}">${STAGES[i][0]}</text>`; }).join('')}</svg>`; };
+const collection = () => { enter(); const st = stage(), tbl = rows => `<div class="scroll"><table class="tk"><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</tbody></table></div>`, lv = a => `${a[0]} / ${a[1]} / ${a[2]}`;
+  view.innerHTML = `<div class="ses"><div class="top"><button id="x" aria-label="Schließen">×</button><span class="mute">${num(S.tok)} Tokens</span></div><h1>Deine Reise durch Litauen</h1><p class="mute" style="margin:6px 0 0">Station ${st + 1} von ${STAGES.length}. Tokens gehen nie verloren, und jede Station schaltet ein Design frei.</p>${routeMap()}
+    <h2>Deine Sammlung</h2><p class="mute" style="margin-top:6px">${st} von ${LOOKS.length} Designs freigeschaltet. Tippe eines an, um es zu verwenden.</p>
+    ${Object.entries(KINDS).map(([k, [t, std]]) => `<section style="margin-top:24px"><h3>${t}</h3><div class="looks">${[[k, '', std], ...LOOKS.filter(l => l[0] === k)].map(([, v, n]) => { const on = open_(k, v), at = LOOKS.findIndex(l => l[0] === k && l[1] === v) + 1; return `<button data-w="${k}|${v}" aria-pressed="${on && look(k) === v}" ${on ? '' : 'disabled'}>${prev(k, v)}<b>${n}</b><small>${on ? (v ? 'Freigeschaltet' : 'Von Anfang an') : `Ab ${STAGES[at][0]}, ${num(STAGES[at][3])} Tokens`}</small></button>`; }).join('')}</div></section>`).join('')}
+    <section><h2>So sammelst du Tokens</h2>${tbl([['Hörtext (A1 / A2 / B1)', lv(TOK.listen)], ['Artikel oder Geschichte', TOK.art], ['Rollenspiel', TOK.talk], ['Lesetext (A1 / A2 / B1)', lv(TOK.read)], ['Lektion (A1 / A2 / B1)', lv(TOK.lesson)], ['Gespräch üben', TOK.phr], ['Grammatikkapitel (A1 / A2 / B1)', lv(TOK.gram)], ['Höraufgabe richtig', 3], ['Schreiben oder Satz bauen richtig', 2], ['Auswahl richtig', 1], ['Neues Wort (A1 / A2 / B1)', lv(TOK.word)]])}<p class="mute">Machst du etwas an einem anderen Tag noch einmal, gibt es ein Drittel.</p></section>
+    <section><h2>Dein Serienbonus</h2><p>Heute zählt alles <b>${mal(bonus())}</b>. Je länger deine Serie, desto mehr ist jede Aufgabe wert.</p>${tbl(BONUS.slice(1).map(([d, f]) => [`ab ${d} Tagen in Folge`, mal(f)]))}</section></div>`;
+  scrollTo(0, 0); $('#x').onclick = leave;
+  view.querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const [k, v] = b.dataset.w.split('|'); wear(k, v); view.querySelectorAll(`[data-w^="${k}|"]`).forEach(o => o.setAttribute('aria-pressed', o === b)); }); };
+const dur = s => { const m = Math.floor(s / 60); return s > 0 && m < 1 ? 'unter 1 min' : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
+const nice = d => { const [y, m, t] = d.split('-'); return d === day() ? 'heute' : `am ${+t}.${+m}.${y}`; };
+const some = (n, one, more) => `${num(n)} ${n === 1 ? one : more}`;
+const longest = () => { let best = 0, n = 0, last = 0; Object.keys(S.xp).filter(d => S.xp[d]).sort().forEach(d => { const t = Date.parse(d); n = t - last === 864e5 ? n + 1 : 1; last = t; best = Math.max(best, n); }); return best; };
+const records = () => { const top = o => Object.entries(o).reduce((a, b) => b[1] > a[1] ? b : a, ['', 0]), per = k => Object.fromEntries(Object.entries(S.cnt).map(([d, c]) => [d, c[k] || 0])), t = day(), c = S.cnt[t] || {}, now = (v, f) => v[0] && v[0] !== t ? `${nice(v[0])}, heute ${f}` : v[0] ? 'heute aufgestellt' : 'noch offen';
+  const time = top(S.time), art = top(per('a')), ear = top(per('h')), wo = top(per('w')), tk = top(S.tokd), all = Object.values(S.time).reduce((a, b) => a + b, 0), hr = top(S.hrs), wd = Array(7).fill(0); Object.entries(S.time).forEach(([d, s]) => { wd[new Date(d + 'T12:00').getDay()] += s; });
+  const part = h => h < 5 ? 'mitten in der Nacht' : h < 10 ? 'am Morgen' : h < 12 ? 'am Vormittag' : h < 14 ? 'zu Mittag' : h < 18 ? 'am Nachmittag' : h < 22 ? 'am Abend' : 'spät am Abend', fl = all / 50400;
+  return [['Meiste Nutzung an einem Tag', dur(time[1]), now(time, dur(S.time[t] || 0))], ['Längste Sitzung', dur(S.sesBest), S.sesDay ? nice(S.sesDay) : 'noch offen'], ['Meiste Artikel an einem Tag', num(art[1]), now(art, num(c.a || 0))], ['Meiste Hörtexte an einem Tag', num(ear[1]), now(ear, num(c.h || 0))], ['Meiste neue Wörter an einem Tag', num(wo[1]), now(wo, num(c.w || 0))], ['Meiste Tokens an einem Tag', num(tk[1]), now(tk, num(S.tokd[t] || 0))], ['Längste Serie', days(longest()), `gerade ${days(streak())}`]].map(([n, v, x]) => `<div class="rec"><span>${n}</span><b>${v}</b><small>${x}</small></div>`).join('')
+    + (all >= 60 ? `<ul class="tip" style="margin-top:16px"><li>Insgesamt hast du ${dur(all)} Litauisch gelernt.</li><li>${fl < 1 ? `Das sind ${Math.max(1, Math.round(fl * 100))} % eines 14-Stunden-Flugs.` : `Das füllt ${fl.toFixed(1).replace('.', ',')} Flüge zu je 14 Stunden.`}</li><li>In der Zeit laufen ${(all / 5400).toFixed(1).replace('.', ',')} Fußballspiele, ohne Nachspielzeit.</li><li>Am liebsten lernst du ${part(+hr[0])}, dein stärkster Wochentag ist ${['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'][wd.indexOf(Math.max(...wd))]}.</li></ul>` : ''); };
+let calOff = 0, calDay = '';
+const calendar = () => { const n = new Date(), a = new Date(n.getFullYear(), n.getMonth() + calOff, 1), y = a.getFullYear(), m = a.getMonth(), p = `${y}-${String(m + 1).padStart(2, '0')}`, len = new Date(y, m + 1, 0).getDate(), t = day(), first = [...Object.keys(S.xp), ...Object.keys(S.time), t].sort()[0].slice(0, 7); if (!calDay) calDay = t;
+  const heat = d => { const s = S.time[d] || 0, x = S.xp[d] || 0; return s >= 1800 || x >= S.goal * 2 ? 3 : s >= 600 || x >= S.goal ? 2 : s >= 60 || x ? 1 : 0; }, c = S.cnt[calDay] || {}, did = [S.time[calDay] && dur(S.time[calDay]), c.a && some(c.a, 'Artikel', 'Artikel'), c.h && some(c.h, 'Hörtext', 'Hörtexte'), c.w && some(c.w, 'neues Wort', 'neue Wörter'), S.xp[calDay] && some(S.xp[calDay], 'Punkt', 'Punkte'), S.tokd[calDay] && some(S.tokd[calDay], 'Token', 'Tokens')].filter(Boolean), [, cm, cd] = calDay.split('-');
+  $('#kal').innerHTML = `<div class="cals"><button data-mo="-1" aria-label="Voriger Monat" ${p <= first ? 'disabled' : ''}>‹</button><b>${a.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' })}</b><button data-mo="1" aria-label="Nächster Monat" ${calOff >= 0 ? 'disabled' : ''}>›</button></div>
+    <div class="month">${['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map(w => `<em>${w}</em>`).join('')}${'<span></span>'.repeat((a.getDay() + 6) % 7)}${[...Array(len)].map((_, i) => { const d = `${p}-${String(i + 1).padStart(2, '0')}`, h = heat(d); return `<button class="d ${h ? 'a' + h : ''}" data-d="${d}" aria-pressed="${d === calDay}" ${d > t ? 'disabled' : ''}>${i + 1}</button>`; }).join('')}</div>
+    <p role="status"><b>${+cd}.${+cm}.:</b> ${did.join(', ') || 'nichts gelernt'}</p><p class="mute">Kräftiger ab 10 Minuten oder erreichtem Tagesziel, am kräftigsten ab 30 Minuten oder doppeltem Ziel.</p>`; };
+
 const PAGES = {
   home() {
     const d = due().length, xp = S.xp[day()] || 0, next = LESSONS.find(l => !S.done[l.id]), n = streak();
     view.innerHTML = `<header class="hero"><h1>${n || xp ? 'Labas! Schön, dass du da bist' : 'Labas! Lern Litauisch'}</h1>
-      <div class="stats"><div><b>${days(n)}</b><span>${GS}</span></div><div><b>${xp} / ${S.goal}</b><span>Punkte heute</span></div><div><b>${known().length}</b><span>Wörter</span></div></div>${scene}</header>
+      <div class="stats"><div><b>${days(n)}</b><span>${GS}</span></div><div><b>${xp} / ${S.goal}</b><span>Punkte heute</span></div><div><b>${known().length}</b><span>Wörter</span></div></div>${SCENES[look('bild')] || scene}</header>
       <div class="pad">${d ? `<button class="big" id="rev">${d} ${d === 1 ? 'Wort' : 'Wörter'} wiederholen</button>` : ''}
       ${next ? `<button class="big ${d ? 'ghost' : ''}" id="next">Lektion starten: ${next.title}</button>` : ''}
       ${!d && known().length ? '<button class="big ghost" id="free">Frei üben</button>' : ''}
+      <div style="margin-top:16px">${trip()}</div>
       ${update ? '<p class="tip">Eine neue Version ist geladen. <button class="chip" id="re">Jetzt neu starten</button></p>' : ''}
       ${LEVELS.map(([k, name]) => { const ls = LESSONS.filter(l => l.level === k), n = ls.filter(l => S.done[l.id]).length; return `<details class="lvl" ${(next?.level || 'A1') === k ? 'open' : ''}><summary><h2>${k} ${name}</h2><span class="mute">${n} von ${ls.length} Lektionen</span></summary>${ls.map(l => { const i = LESSONS.indexOf(l); return `<button class="lesson" data-l="${i}">${sash(i, !!S.done[l.id])}<span><b>${l.title}</b><small lang="lt">${l.lt}</small></span><span class="chip">${S.done[l.id] ? 'Geschafft' : l.words.length + ' Wörter'}</span></button>`; }).join('')}</details>`; }).join('')}
       <section><h2>Sprachverständnis</h2><p class="mute" style="margin-top:6px">Ganze Texte zum Lesen und Hören, mit Fragen.</p>${TEXTS.map((t, i) => `<button class="lesson" data-t="${i}">${sash(i + 30, !!S.texts[t.id])}<span><b lang="lt">${t.title}</b><small>${t.level}, ${t.kind === 'read' ? 'Lesen' : 'Hören'}: ${t.de}</small></span><span class="chip">${S.texts[t.id] ? 'Geschafft' : ''}</span></button>`).join('')}</section></div>`;
+    $('#trip').onclick = collection;
     $('#rev')?.addEventListener('click', () => startReview(due().slice(0, 15)));
     $('#free')?.addEventListener('click', () => startReview(shuffle(known()).sort((a, b) => S.cards[a.id].b - S.cards[b.id].b).slice(0, 12)));
     $('#next')?.addEventListener('click', () => startLesson(LESSONS.indexOf(next)));
@@ -162,12 +233,16 @@ const PAGES = {
       const id = 'own-' + Date.now(); S.own.push({ id, lt, de, own: true }); S.cards[id] = { b: 0, due: day() }; save(); e.target.reset(); $('#msg').textContent = `„${lt}“ gespeichert. Es kommt in der nächsten Wiederholung dran.`; list(); };
   },
   progress() {
+    if (!document.hidden) tick();
     const k = known(), lv = [['Am Lernen', c => c.b < 2], ['Gefestigt', c => c.b >= 2 && c.b < 4], ['Sicher', c => c.b >= 4]].map(([n, f]) => [n, k.filter(w => f(S.cards[w.id])).length]);
     const week = [...Array(7)].map((_, i) => { const o = i - 6, d = new Date(); d.setDate(d.getDate() + o); return [['So', 'Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa'][d.getDay()], S.xp[day(o)] || 0]; }), max = Math.max(S.goal, ...week.map(w => w[1]));
     const xp = S.xp[day()] || 0, tot = S.right + S.wrong, sum = Object.values(S.xp).reduce((a, b) => a + b, 0), ld = LESSONS.filter(l => S.done[l.id]).length;
     view.innerHTML = `<div class="head"><h1>Dein Fortschritt</h1></div><div class="pad" style="padding-top:8px">
       <p>${xp >= S.goal ? 'Tagesziel erreicht. Puiku!' : `Noch ${S.goal - xp} Punkte bis zum Tagesziel`}</p><div class="bar"><i style="width:${Math.min(100, xp / S.goal * 100)}%"></i></div>
+      <div style="margin-top:18px">${trip()}</div>
       <div class="nums"><div><b>${days(streak())}</b><span class="mute">${GS}</span></div><div><b>${ld} / ${LESSONS.length}</b><span class="mute">Lektionen geschafft</span></div><div><b>${GRAMMAR.filter(g => S.gram[g.id]).length} / ${GRAMMAR.length}</b><span class="mute">Grammatikkapitel</span></div><div><b>${TEXTS.filter(t => S.texts[t.id]).length} / ${TEXTS.length}</b><span class="mute">Lese- und Hörtexte</span></div><div><b>${PHRASES.filter(p => S.phr[p.id]).length} / ${PHRASES.length}</b><span class="mute">Gesprächsthemen</span></div><div><b>${known().length}</b><span class="mute">Wörter begonnen</span></div><div><b>${sum}</b><span class="mute">Punkte insgesamt</span></div><div><b>${tot ? Math.round(S.right / tot * 100) + ' %' : '–'}</b><span class="mute">richtig beantwortet</span></div></div>
+      <section><h2>Dein Kalender</h2><div id="kal"></div></section>
+      <section><h2>Deine Rekorde</h2>${records()}<p class="mute" style="margin-top:12px">Die Nutzungszeit wird erst seit dieser Version mitgezählt, und nur, wenn du wirklich etwas tust.</p></section>
       <section><h2>Diese Woche</h2><div class="week">${week.map(([n, v], i) => `<div class="${i === 6 ? 't' : ''}"><em style="font-style:normal">${v || ''}</em><span><i style="height:${v / max * 100}%"></i></span>${n}</div>`).join('')}</div></section>
       <section><h2>Dein Wortschatz</h2>${lv.map(([n, v]) => `<div class="box"><span>${n}</span><div class="bar"><i style="width:${k.length ? v / k.length * 100 : 0}%"></i></div><b>${v}</b></div>`).join('')}<p class="mute">${k.length} von ${allWords().length} Wörtern begonnen</p></section>
       ${Object.keys(S.drill).length ? `<section><h2>Deine Formen</h2><p class="mute" style="margin-top:6px">Trefferquote im Formentrainer</p>${Object.entries(S.drill).map(([n, d]) => `<div class="box"><span>${esc(n)}</span><div class="bar"><i style="width:${d.ok / (d.ok + d.no) * 100}%"></i></div><b>${Math.round(d.ok / (d.ok + d.no) * 100)}</b></div>`).join('')}</section>` : ''}
@@ -177,10 +252,12 @@ const PAGES = {
       <label class="check"><input type="checkbox" id="snd" ${S.sound ? 'checked' : ''}> Hörübungen in Lektionen und Wiederholungen</label>
       <p class="mute">${clips ? 'Audios sind geladen.' : 'Audios sind noch nicht geladen.'} Die Stimme ist computergeneriert (KI), keine menschliche Aufnahme: Piper-Stimme „Reginutė“, CC BY 4.0, trainiert mit dem LIEPA-Korpus der Universität Vilnius. Einzelne Betonungen können falsch sein.</p>
       <details><summary>Fortschritt sichern oder übertragen</summary><p class="mute">Kopiere den Text und bewahre ihn auf, z. B. in den Notizen. Zum Wiederherstellen einfügen und laden. Das ersetzt den Stand auf diesem Gerät.</p><textarea id="bak" rows="4" aria-label="Sicherung">${esc(JSON.stringify(S))}</textarea><p id="bmsg" class="mute" role="status"></p><button class="big" id="cp">Kopieren</button><button class="big ghost" id="ld">Eingefügten Stand laden</button></details></section></div>`;
+    $('#trip').onclick = collection; calOff = 0; calDay = ''; calendar();
+    $('#kal').onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.mo) calOff += +b.dataset.mo; else calDay = b.dataset.d; calendar(); };
     $('#goal').onchange = e => { S.goal = +e.target.value; save(); show('progress'); };
     $('#snd').onchange = e => { S.sound = e.target.checked; save(); };
     $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(JSON.stringify(S)); $('#bmsg').textContent = 'Kopiert.'; } catch { $('#bak').select(); $('#bmsg').textContent = 'Text ist markiert, bitte von Hand kopieren.'; } };
-    $('#ld').onclick = () => { try { const d = JSON.parse($('#bak').value); if (!valid(d) || !d.cards || !d.xp) throw 0; S = { ...fresh(), ...d }; save(); show('progress'); } catch { $('#bmsg').textContent = 'Das ist keine gültige Sicherung. Es wurde nichts geändert.'; } };
+    $('#ld').onclick = () => { try { const d = JSON.parse($('#bak').value); if (!valid(d) || !d.cards || !d.xp) throw 0; S = { ...fresh(), ...d }; save(); settle(); dress(); show('progress'); } catch { $('#bmsg').textContent = 'Das ist keine gültige Sicherung. Es wurde nichts geändert.'; } };
   }
 };
 
@@ -204,7 +281,7 @@ const article = (raw, i, log, done) => {
   $('.seg')?.addEventListener('click', e => { const b = e.target.closest('[data-lang]'); if (b) { S.lang = b.dataset.lang; save(); paint(); } });
   $('#pl')?.addEventListener('click', () => { if ($('#pl').textContent === 'Stopp') { hush(); mark(-1); } else speakAll(lt, mark); });
   $('#tx').onclick = e => { if (e.target.closest('.say')) return mark(-1); const b = e.target.closest('[data-tr]'); if (b) { b.nextElementSibling.hidden = false; b.remove(); } };
-  ask([[s.q, ...s.a]], () => { if (!log[s.id]) { log[s.id] = day(); addXp(10); } });
+  ask([[s.q, ...s.a]], () => { const first = !log[s.id]; if (first) { log[s.id] = day(); addXp(10); } if (gain('a-' + s.id, TOK.art, first)) { count('a'); save(); } });
 };
 // Fragen direkt auf der Seite: so lange probieren, bis alles stimmt
 const ask = (qs, done) => { let open = qs.length;
@@ -226,7 +303,7 @@ const textPage = i => {
   $('#pl')?.addEventListener('click', () => { if (playing) { hush(); mark(-1); } else speakAll(list, mark); });
   $('#rv')?.addEventListener('click', e => { $('#tx').hidden = false; e.target.remove(); });
   $('#tx').onclick = e => { const d = e.target.closest('.sent'); if (!d) return; if (e.target.closest('.say')) return mark(-1); const m = d.querySelector('small'); m.hidden = !m.hidden; };
-  ask(t.quiz, () => { if (!S.texts[t.id]) { S.texts[t.id] = day(); addXp(15); } $('#rv')?.click(); });
+  ask(t.quiz, () => { const first = !S.texts[t.id]; if (first) { S.texts[t.id] = day(); addXp(15); } if (gain('t-' + t.id, TOK[t.kind][LVN[t.level]], first) && t.kind === 'listen') { count('h'); save(); } $('#rv')?.click(); });
 };
 
 // ---------- Wortpakete und Gespräche ----------
@@ -241,7 +318,7 @@ const packPage = i => { const p = PACKS[i], fresh_ = p.words.filter(w => !S.card
 const phrasePage = i => { const p = PHRASES[i];
   view.innerHTML = `<div class="ses"><div class="top"><button id="x" aria-label="Schließen">×</button><span></span></div><h1 style="margin-bottom:18px">${p.title}</h1><button class="big" id="go">Sätze üben</button><button class="big ghost" id="pl" ${p.s.every(x => canSay(x[0])) ? '' : 'hidden'}>Alle nacheinander anhören</button><div style="margin-top:22px">${p.s.map(([l, d]) => `<div class="new"><span><b lang="lt">${l}</b>${d}</span>${sayBtn(l)}</div>`).join('')}</div></div>`;
   scrollTo(0, 0); $('#x').onclick = leave; listen(p.s.map(x => x[0]), () => [...view.querySelectorAll('.new')]);
-  $('#go').onclick = () => run(shuffle(p.s).map((s, n) => ({ t: 'build', s, hear: n % 3 === 2 && S.sound && canSay(s[0]) })), ses => { if (!S.phr[p.id]) { S.phr[p.id] = day(); addXp(10); } finish(ses, `„${p.title}“ geschafft`, true); }); };
+  $('#go').onclick = () => run(shuffle(p.s).map((s, n) => ({ t: 'build', s, hear: n % 3 === 2 && S.sound && canSay(s[0]) })), ses => { const first = !S.phr[p.id]; if (first) { S.phr[p.id] = day(); addXp(10); } gain('p-' + p.id, TOK.phr, first); finish(ses, `„${p.title}“ geschafft`, true); }); };
 
 // Rollenspiel: Gegenüber spricht, man antwortet laut und vergleicht dann mit zwei möglichen Antworten
 const talkPage = i => { const p = TALKS[i]; let n = 0;
@@ -251,7 +328,7 @@ const talkPage = i => { const p = TALKS[i]; let n = 0;
   $('#chat').onclick = e => { if (e.target.closest('.say')) return; const m = e.target.closest('.new')?.querySelector('small'); if (m) m.hidden = !m.hidden; };
   const add = h => { $('#chat').insertAdjacentHTML('beforeend', h); };
   const show = () => { const end = () => $('#act').scrollIntoView({ block: 'end' });
-    if (n === p.turns.length) { hush(); if (!S.phr[p.id]) { S.phr[p.id] = day(); addXp(15); } $('#cnt').textContent = 'Geschafft'; $('#act').innerHTML = '<p><b>Gut geführt!</b> Spiel es noch einmal, bis die Antworten von selbst kommen.</p><button class="big" id="ag">Noch einmal</button><button class="big ghost" id="ok">Fertig</button>'; $('#ag').onclick = () => talkPage(i); $('#ok').onclick = leave; return end(); }
+    if (n === p.turns.length) { hush(); const first = !S.phr[p.id]; if (first) { S.phr[p.id] = day(); addXp(15); } gain('p-' + p.id, TOK.talk, first); $('#cnt').textContent = 'Geschafft'; $('#act').innerHTML = '<p><b>Gut geführt!</b> Spiel es noch einmal, bis die Antworten von selbst kommen.</p><button class="big" id="ag">Noch einmal</button><button class="big ghost" id="ok">Fertig</button>'; $('#ag').onclick = () => talkPage(i); $('#ok').onclick = leave; return end(); }
     const t = p.turns[n]; $('#cnt').textContent = `${n + 1} von ${p.turns.length}`; add(line(t.a)); if (S.sound) speak(t.a[0]);
     $('#act').innerHTML = `<p><b>Deine Antwort:</b> ${t.hint}</p><button class="big" id="sv">Antworten vergleichen</button>`; end();
     $('#sv').onclick = () => { hush(); add(t.b.map(b => line(b, true)).join('')); $('#act').innerHTML = '<button class="big" id="nx">Weiter</button>'; $('#nx').onclick = () => { n++; show(); }; end(); }; };
@@ -264,7 +341,7 @@ const grammarPage = i => {
     ${g.body.map(b => typeof b === 'string' ? `<p>${b}</p>` : table(b.t)).join('')}<h2 style="margin:22px 0 12px">Beispiele</h2>${g.ex.map(([lt, de]) => `<div class="new"><span><b lang="lt">${lt}</b>${de}</span>${sayBtn(lt)}</div>`).join('')}
     <div class="foot"><button class="big" id="qz">Regel prüfen</button>${g.drill ? '<button class="big ghost" id="dr">Im Trainer üben</button>' : ''}${GRAMMAR[i + 1] ? `<button class="big ghost" id="nx">Weiter: ${GRAMMAR[i + 1].title}</button>` : ''}</div></div>`;
   scrollTo(0, 0); $('#x').onclick = leave;
-  $('#qz').onclick = () => run([...shuffle(g.quiz).map(q => ({ t: 'quiz', q })), ...g.ex.filter(e => e[0].split(' ').length > 2).map(s => ({ t: 'build', s }))], ses => { if (!S.gram[g.id]) { S.gram[g.id] = day(); addXp(10); } finish(ses, `„${g.title}“ geschafft`); });
+  $('#qz').onclick = () => run([...shuffle(g.quiz).map(q => ({ t: 'quiz', q })), ...g.ex.filter(e => e[0].split(' ').length > 2).map(s => ({ t: 'build', s }))], ses => { const first = !S.gram[g.id]; if (first) { S.gram[g.id] = day(); addXp(10); } gain('g-' + g.id, TOK.gram[LVN[g.level]], first); finish(ses, `„${g.title}“ geschafft`); });
   $('#dr')?.addEventListener('click', () => startDrill(g.drill.m, g.drill.c ? [...g.drill.c] : [g.drill.tense]));
   $('#nx')?.addEventListener('click', () => grammarPage(i + 1));
 };
@@ -301,13 +378,13 @@ const startLesson = i => {
   const l = LESSONS[i], w = lessonWords(l), q = [];
   for (let k = 0; k < w.length; k += 5) { const c = w.slice(k, k + 5); q.push({ t: 'new', words: c }, ...shuffle(c).map(x => ({ t: 'pick', w: x, dir: 'lt' }))); }
   q.push({ t: 'tip', tip: l.tip }, ...shuffle(w).slice(0, 6).map((x, n) => ({ t: n % 2 ? 'type' : 'pick', w: x, dir: 'de' })), ...hear(w).slice(0, 3), ...l.sentences.map((s, n) => ({ t: 'build', s, hear: n % 2 === 1 && S.sound && canSay(s[0]) })));
-  run(q, ses => { S.done[l.id] ||= day(); addXp(20); story(i, () => finish(ses, `„${l.title}“ geschafft`)); });
+  run(q, ses => { const first = !S.done[l.id]; S.done[l.id] ||= day(); addXp(20); gain('l-' + l.id, TOK.lesson[LVN[l.level]], first); story(i, () => finish(ses, `„${l.title}“ geschafft`)); });
 };
 const startReview = words => run(shuffle(words).map(w => { const b = S.cards[w.id].b; const ear = S.sound && canSay(w.lt) && Math.random() < .35; return b < 1 || ear ? { t: 'pick', w, dir: 'lt', hear: ear } : b < 2 ? { t: 'pick', w, dir: 'de' } : { t: 'type', w }; }), ses => finish(ses, 'Wiederholung geschafft', true));
 
 const finish = (ses, title, fact) => {
   const f = FACTS[S.fact % FACTS.length]; if (fact) { S.fact++; save(); }
-  view.innerHTML = `<div class="ses"><div class="body"><h1 style="margin-top:24px">${title}</h1><div class="nums"><div><b>${ses.ok}</b><span class="mute">auf Anhieb richtig</span></div><div><b>${(S.xp[day()] || 0) - ses.xp0}</b><span class="mute">Punkte gesammelt</span></div><div><b>${days(streak())}</b><span class="mute">${GS}</span></div><div><b>${S.xp[day()] || 0} / ${S.goal}</b><span class="mute">Tagesziel</span></div></div>
+  view.innerHTML = `<div class="ses"><div class="body"><h1 style="margin-top:24px">${title}</h1><div class="nums"><div><b>${ses.ok}</b><span class="mute">auf Anhieb richtig</span></div><div><b>${(S.xp[day()] || 0) - ses.xp0}</b><span class="mute">Punkte gesammelt</span></div><div><b>${days(streak())}</b><span class="mute">${GS}</span></div><div><b>${S.xp[day()] || 0} / ${S.goal}</b><span class="mute">Tagesziel</span></div><div><b>${num(S.tok - ses.tok0)}</b><span class="mute">Tokens gesammelt</span></div><div><b>${mal(bonus())}</b><span class="mute">Serienbonus</span></div></div>
     ${fact ? `<h3 style="margin-bottom:10px">Schon gewusst?</h3><p class="tip">${f}</p>` : ''}</div><div class="foot"><button class="big" id="go">Fertig</button></div></div>`;
   scrollTo(0, 0); $('#go').onclick = leave;
 };
@@ -316,13 +393,13 @@ const bigSay = t => `<button class="ear" data-say="${esc(t)}" aria-label="Noch e
 const run = (q, end) => {
   if (!q.length) return;
   enter();
-  const ses = { failed: new Set(), graded: new Set(), ok: 0, xp0: S.xp[day()] || 0 }; let i = 0;
+  const ses = { failed: new Set(), graded: new Set(), ok: 0, xp0: S.xp[day()] || 0, tok0: S.tok }; let i = 0;
   const frame = (body, foot) => { view.innerHTML = `<div class="ses"><div class="top"><button id="x" aria-label="Übung beenden">×</button><div class="bar" role="progressbar" aria-valuenow="${i}" aria-valuemax="${q.length}" aria-label="Fortschritt der Übung"><i style="width:${i / q.length * 100}%"></i></div></div><div class="body">${body}</div><div class="foot">${foot}</div></div>`; $('#x').onclick = leave; scrollTo(0, 0); };
   const next = () => { hush(); i++; i < q.length ? step() : end(ses); };
   const result = (ok, answer, note = '') => { const it = q[i];
     if (it.key) { const d = S.drill[it.key] ||= { ok: 0, no: 0 }; ok ? d.ok++ : d.no++; }
     if (it.w) grade(it.w.id, ok, ses); else { ok ? S.right++ : S.wrong++; save(); }
-    if (ok) { addXp(2); if (!it.again) ses.ok++; } else q.push({ ...it, again: true });
+    if (ok) { addXp(2); if (!it.again) { ses.ok++; give((it.hear ? 3 : it.t === 'pick' || it.t === 'quiz' ? 1 : 2) * bonus()); } } else q.push({ ...it, again: true });
     $('.foot').innerHTML = `<div class="fb ${ok ? 'ok' : 'no'}" role="status"><b>${ok ? 'Teisingai! Richtig.' : 'Noch nicht. Richtig ist:'}</b>${ok ? '' : `<span>${esc(answer)}</span>`}${note}</div><button class="big" id="go">Weiter</button>`;
     $('#go').onclick = next; $('#go').focus({ preventScroll: true }); $('.foot').scrollIntoView({ block: 'end' }); };
   const step = () => { const it = q[i], w = it.w;
@@ -357,6 +434,7 @@ if ('serviceWorker' in navigator) {
 }
 navigator.storage?.persist?.().catch(() => {});
 if (history.state?.in) history.replaceState(null, '');
+dress();
 show('home');
 loadAudio(); loadPics();
 }
