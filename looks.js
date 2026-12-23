@@ -4,7 +4,7 @@ const STAR = 5000; // nach der letzten Station gibt es alle 5000 Tokens einen St
 // Bonus je nach Länge der Serie: ab Tag, Faktor
 const BONUS = [[1, 1], [3, 1.2], [7, 1.5], [14, 1.75], [30, 2], [60, 2.5], [100, 3]];
 const LVN = { A1: 0, A2: 1, B1: 2 };
-const TOK = { word: [1, 2, 3], lesson: [20, 30, 40], gram: [15, 25, 35], phr: 30, talk: 45, read: [35, 40, 45], art: 50, listen: [60, 70, 80] };
+const TOK = { word: [1, 2, 3], lesson: [20, 30, 40], gram: [15, 25, 35], phr: 30, talk: 45, read: [35, 40, 45], art: 50, bez: 15, ort: 10, quiz: 40, listen: [60, 70, 80] };
 
 // Muster: Farbe für Geschafftes, Farbe für Offenes, Zeichnung
 const SASH = { '': ['#c2203a', 'var(--sea)', '#f1dcae'], bernstein: ['#b5650a', '#5a3a1c', '#ffe3a0'], meer: ['#12718a', '#24465a', '#d5f1f2'], wald: ['#2f6b3c', '#4a4a35', '#eadfae'], flagge: ['#00693e', '#8f1b27', '#fdb913'], nacht: ['#2b2f6b', '#3b3b46', '#f3d9f0'] };
